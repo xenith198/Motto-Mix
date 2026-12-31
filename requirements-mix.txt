@@ -1,0 +1,5 @@
+-r requirements.txt
+scipy==1.18.1
+soundfile==0.14.0
+pyloudnorm==0.2.0
+mutagen==1.48.1

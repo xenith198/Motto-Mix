@@ -1,0 +1,18 @@
+Motto-Mix
+https://github.com/xenith198/Motto-Mix
+Original project source is licensed under the Apache License, Version 2.0.
+The license does not replace the terms of bundled third-party components.
+
+Rubber Band Library
+Copyright 2007-2023 Particular Programs Ltd.
+Written by Chris Cannam. Published by Particular Programs Ltd t/a Breakfast Quay.
+Source: https://github.com/breakfastquay/rubberband/tree/2be46b0dffb13273a67396c77bc9278736bb03d2
+This build includes Rubber Band under GNU GPL version 2 or later.
+See RubberBand-COPYING and https://breakfastquay.com/rubberband/ for terms.
+Redistribution of the combined application requires compliance with the GPL
+or an applicable commercial license from the rights holder.
+
+The combined public demo APK is distributed under GNU GPL version 3.
+See GPL-3.0.txt for the full terms. Original Motto-Mix source remains available
+under Apache-2.0. Source and build instructions for the demo are available at
+https://github.com/xenith198/Motto-Mix/releases/tag/0.1.0-Preview
