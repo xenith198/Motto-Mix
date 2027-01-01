@@ -14,14 +14,38 @@ class Plan:
     stretch_b: tuple[float, ...]
 
 
-def propose(bpm_a: float, bpm_b: float, beats: int) -> Plan:
-    """Interpolate beat durations at interval midpoints; take BPM at the same metrical level."""
+def propose(bpm_a: float, bpm_b: float, beats: int, *, flexibility: tuple[float, ...] = ()) -> Plan:
+    """Share one tempo map. A positive weight per beat controls local movement.
+
+    Higher flexibility puts more of the tempo change in that region.
+    With no source analysis the public planner keeps its linear map.
+    """
     if not all(isfinite(x) and x > 0 for x in (bpm_a, bpm_b)):
         raise ValueError("BPM must be positive and finite")
     if type(beats) is not int or beats < 1:
         raise ValueError("beats must be a positive integer")
     a, b = 60 / bpm_a, 60 / bpm_b
-    lengths = tuple(a + (b-a) * (i + .5) / beats for i in range(beats))
+    if flexibility:
+        if len(flexibility) != beats or beats < 3 or not all(
+            isfinite(x) and 0 < x <= 1 for x in flexibility
+        ):
+            raise ValueError("Expected one flexibility in (0, 1] per beat")
+        # Integrate a tapered rate of change between adjacent beats. The
+        # first and last beats run at the native tempo of the dry masters.
+        weights = []
+        for i in range(1, beats):
+            u = i / beats
+            mobility = (flexibility[i-1] + flexibility[i]) / 2
+            weights.append(u * (1 - u) * (.45 + .55 * mobility))
+        total = sum(weights)
+        phase = 0.
+        values = [a]
+        for w in weights[:-1]:
+            phase += w
+            values.append(a + (b-a) * phase / total)
+        lengths = (*values, b)
+    else:
+        lengths = tuple(a + (b-a) * (i + .5) / beats for i in range(beats))
     edges = [0.]
     for length in lengths:
         edges.append(edges[-1] + length)

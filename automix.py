@@ -16,7 +16,7 @@ from separation import RATE, load_separator
 from trackio import decode
 
 
-def choose(tracks, model=None, both=False, *, timings=None):
+def choose(tracks, model=None, both=False, *, timings=None, priority="end"):
     """Separate each edge once, then reuse it for every candidate duration."""
     def separate(edge, part):
         return model.separate(edge, RATE).accompaniment
@@ -25,7 +25,7 @@ def choose(tracks, model=None, both=False, *, timings=None):
     rejected = []
     for first in (0, 1) if both else (0,):
         options = analyze(
-            tracks[first], tracks[1 - first], first=first,
+            tracks[first], tracks[1 - first], first=first, priority=priority,
             separate=separate if model is not None else None, timings=timings,
         )
         if isinstance(options, ChangeTrack):
@@ -55,6 +55,10 @@ def main():
     parser.add_argument("inputs", type=Path, nargs=2)
     parser.add_argument("--model", type=Path, help="Optional local ONNX separator (default: stereo DSP)")
     parser.add_argument("--both-orders", action="store_true")
+    parser.add_argument(
+        "--priority", choices=("end", "best"), default="end",
+        help="Prefer later exits from A (end) or rank by musical fit alone (best)",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sweep", action="store_true", default=None, help="Force a spectral handoff")
     mode.add_argument(
@@ -87,7 +91,7 @@ def main():
         "separation": 0.0,
         "stereo": 0.0,
     }
-    ranked = choose(tracks, model, args.both_orders, timings=timings)
+    ranked = choose(tracks, model, args.both_orders, timings=timings, priority=args.priority)
     selected = perf_counter()
     timings["analysis"] = selected - ready - timings["separation"] - timings["stereo"]
     if isinstance(ranked, ChangeTrack):
@@ -106,16 +110,18 @@ def main():
     )
     rendered = perf_counter()
     timings["render"] = rendered - selected
+    length = f"{plan.phrase_seconds:.2f} s phrase" if plan.phrase_seconds else f"{plan.beats} beats"
     print(
-        f"{len(ranked)} candidates, {plan.beats} beats, preview handoff at {stats['clip_switch_s']:.3f} s"
+        f"{len(ranked)} candidates, {length}, preview handoff at {stats['clip_switch_s']:.3f} s"
     )
     title = f"{args.inputs[i].stem} → {args.inputs[1 - i].stem}"
     args.out.mkdir(parents=True)
-    save(args.out / "preview.flac", mixed, title + " (Motto-Mix Preview)")
+    save(args.out / "preview.flac", mixed, title + " (Motto-Mix)")
     saved = perf_counter()
     timings.update(export=saved - rendered, total=saved - start)
     print(" / ".join(f"{key} {value:.2f} s" for key, value in timings.items()))
     report = dict(
+        priority=args.priority,
         timings_s=timings,
         separator=model.name if model is not None else "spatial_dsp",
         sweep=stats["strategy"] in ("sweep", "vocal_sweep"),

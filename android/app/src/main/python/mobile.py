@@ -8,9 +8,12 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 from breeze import separate_blocks
+from mix_report import explain
 from motto_mix import MIN_TRACK_SECONDS, prepare
 from planner import ChangeTrack
 from separation import RATE
+from spatial_dsp import backing
+from stem_cache import cached_backing, fingerprint
 
 
 class InputError(Exception):
@@ -25,16 +28,18 @@ def cache_track(path, first, bridge):
             source = stack.enter_context(sf.SoundFile(path))
         except (ValueError, OSError, RuntimeError):
             rate = bridge.decodeAudio(path, False, 0)
+            if rate == -2:
+                raise InputError("文件的音轨不是双声道")
             if rate <= 0:
                 raise InputError("请选择可解码的本地立体声文件")
             source = stack.enter_context(sf.SoundFile(path + ".pcm", samplerate=rate,
                 channels=2, format="RAW", subtype="PCM_16", endian="LITTLE"))
         rate = source.samplerate
         if source.channels != 2 or not 8000 <= rate <= 192000:
-            raise InputError("请使用双声道歌曲和常规采样率")
+            raise InputError(f"当前为 {source.channels} 声道，采样率 {rate} Hz。需要双声道，采样率在 8000 到 192000 Hz 之间")
         count = len(source)
         if count < MIN_TRACK_SECONDS * rate:
-            raise InputError(f"每首歌至少需要 {MIN_TRACK_SECONDS} 秒")
+            raise InputError(f"时长 {count/rate:.1f} 秒，每首至少需要 {MIN_TRACK_SECONDS} 秒")
         d = math.gcd(rate, RATE)
         # Resample on an integer-second grid with overlapping source handles.
         # This keeps the two output channels and the analysis timeline in sync.
@@ -106,30 +111,69 @@ def export(path, audio):
         raise IOError("Incomplete FLAC")
 
 
-def mix(directory, bridge, breeze=False):
+def mix(directory, bridge, breeze=False, priority="end"):
     root = Path(directory)
     bridge.progress(0, 0)
+    engine = "breeze-b21bff58-v1" if breeze else "spatial-v1"
+    # These files belong only to the current playback timeline. Never restore a
+    # prior cue, preview, rejection, decoded track or analysis across jobs.
+    for name in ("a.f32", "b.f32", "join.f32", "preview.flac"):
+        (root / name).unlink(missing_ok=True)
+    role = "前曲"
     try:
         first = cache_track(str(root / "a"), True, bridge)
+        role = "后曲"
         second = cache_track(str(root / "b"), False, bridge)
     except InputError as error:
-        return json.dumps(dict(error=str(error)))
+        message = f"{role}读取失败，{error}"
+        return json.dumps(dict(error=message, report=message +
+            "\n\n文件未通过输入检查，尚未判断两首歌是否适配。请使用完整、未加密、至少 45 秒的双声道音频。"))
+    if len(first) == len(second) and fingerprint(first, "pcm") == fingerprint(second, "pcm"):
+        return json.dumps(dict(error="两首歌相同，请换一首", report="两份文件的内容相同。请重新选择另一首歌曲。"))
 
-    def neural(edge, part):
-        return separate(edge, bridge, part)
+    bridge.progress(0, 0)
+    hits = []
 
+    def process(edge, part):
+        def compute():
+            bridge.progress(part, 0)
+            if breeze:
+                return separate(edge, bridge, part)
+            return backing(edge, lambda value: bridge.progress(part, value))
+
+        data, hit = cached_backing(root.parent / "mix-stems", edge, engine, compute, defer_miss=True)
+        if hit:
+            hits.append(part)
+            bridge.progress(part, -1)
+            return data
+
+        def load_stem():
+            audio = data()
+            bridge.progress(part, 100)
+            return audio
+
+        return load_stem
+
+    diagnostics = {}
     route = prepare(
         first, second, root / "join.f32", on_cue=bridge.cue, progress=bridge.progress,
-        separate=neural if breeze else None,
+        separate=process, priority=str(priority), stereo_voice=not breeze, diagnostics=diagnostics,
     )
-    if isinstance(route, ChangeTrack):
-        return json.dumps(dict(error=route.message))
-    bridge.progress(6, 0)
-    export(str(root / "preview.flac"), route.preview)
-    plan = route.choice
-    return json.dumps(dict(
-        cue=route.cue, start=route.start, handoffFrame=route.handoff,
-        joinFrames=route.join_frames, resume=route.resume, bFrames=len(second),
-        seconds=route.join_frames / RATE, handoff=(route.handoff - route.start) / RATE,
-        mode=plan.strategy, bpmA=plan.bpm_a, bpmB=plan.bpm_b, beats=plan.beats,
-    ))
+    rejected = isinstance(route, ChangeTrack)
+    summary, report = explain(diagnostics, route if rejected else route.choice,
+                              len(first) / RATE, len(second) / RATE, breeze=breeze)
+    if rejected:
+        info = dict(error=summary if "请换" in summary else summary + "，请换一首歌", reason=route.reason)
+    else:
+        bridge.progress(6, 0)
+        export(str(root / "preview.flac"), route.preview)
+        plan = route.choice
+        info = dict(
+            cue=route.cue, start=route.start, handoffFrame=route.handoff,
+            joinFrames=route.join_frames, resume=route.resume, bFrames=len(second),
+            seconds=route.join_frames / RATE, handoff=(route.handoff - route.start) / RATE,
+            priority=str(priority), phraseSeconds=plan.phrase_seconds,
+            mode=plan.strategy, bpmA=plan.bpm_a, bpmB=plan.bpm_b, beats=plan.beats,
+        )
+    info["report"] = report
+    return json.dumps(dict(info, cacheHits=hits))

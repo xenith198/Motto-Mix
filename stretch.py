@@ -1,10 +1,31 @@
 """Stereo, offline Rubber Band R3 with a sample-accurate target frame map."""
 
+from concurrent.futures import ThreadPoolExecutor
 import ctypes as ct
+import os
 import sys
 from ctypes.util import find_library
 
 import numpy as np
+
+
+def warp_pair(left, right):
+    """Run separate R3 handles on at most two workers including the caller.
+
+    The C API releases the GIL during processing. Keep the serial path for
+    identity maps, small clips and environments without a spare worker.
+    """
+    if ((os.cpu_count() or 1) < 2 or
+            any(len(x) < 2 * 44100 or np.array_equal(src, dst) for x, src, dst in (left, right))):
+        return warp(*left), warp(*right)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="MottoMix") as pool:
+        try:
+            pending = pool.submit(warp, *left)
+        except RuntimeError:
+            # Resource-limited Android hosts may decline a new thread.
+            return warp(*left), warp(*right)
+        incoming = warp(*right)
+        return pending.result(), incoming
 
 
 def warp(audio, src, dst):

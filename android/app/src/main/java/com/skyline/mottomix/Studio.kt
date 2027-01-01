@@ -19,6 +19,9 @@ import java.security.MessageDigest
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
+// A different process cannot have an active playback job in this single-process app.
+private val playbackPrefix = "live-" + java.util.UUID.randomUUID() + "-"
+
 internal const val BREEZE_FILE = "mss-model.onnx"
 private const val BREEZE_SHA256 = "b21bff58ac453a3b7716828938aab135281bedf206627d422762f46a6cd9e87a"
 
@@ -31,6 +34,10 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
     var result by mutableStateOf<Clip?>(null)
         private set
     var message by mutableStateOf("")
+    var report by mutableStateOf("")
+        private set
+    var cached by mutableStateOf("")
+        private set
     var stage by mutableStateOf("")
         private set
     var busy by mutableStateOf(false)
@@ -40,11 +47,19 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
     var started by mutableLongStateOf(0L)
         private set
     @Volatile private var cancelled = false
-    private val files = File(app.cacheDir, "live-" + java.util.UUID.randomUUID()).apply {
-        mkdirs()
-        app.cacheDir.listFiles()?.filter {
-            it.name.startsWith("live-") && it != this && it.lastModified() < System.currentTimeMillis() - 3600000
-        }?.forEach { it.deleteRecursively() }
+    private val files = File(app.cacheDir, playbackPrefix + java.util.UUID.randomUUID()).apply { mkdirs() }
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            // Discard scratch audio orphaned by process death, without touching another open window.
+            app.cacheDir.listFiles()?.filter {
+                it.isDirectory && it.name.startsWith("live-") && !it.name.startsWith(playbackPrefix)
+            }?.forEach { it.deleteRecursively() }
+            // Retire only the old demo caches. Existing separator output stays usable.
+            for (name in listOf("mix-analysis", "mix-pairs", "mix-pcm")) {
+                val legacy = File(app.cacheDir, name)
+                if (legacy.isDirectory) legacy.deleteRecursively()
+            }
+        }
     }
     private val appName = app.getString(R.string.app_name)
     private val modelFile = File(app.noBackupFilesDir, BREEZE_FILE)
@@ -52,6 +67,8 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
         runCatching { app.assets.list("")?.contains(BREEZE_FILE) == true }.getOrDefault(false))
         private set
     var breeze by mutableStateOf(false)
+        private set
+    var bestCue by mutableStateOf(false)
         private set
     var cue by mutableLongStateOf(-1L)
         private set
@@ -157,6 +174,12 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun selectBestCue(next: Boolean) {
+        if (busy || playing || bestCue == next) return
+        reset()
+        bestCue = next
+    }
+
     fun setMode(next: Boolean) {
         if (busy || !hasBreeze || breeze == next) return
         reset()
@@ -201,6 +224,8 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
         stopAudio()
         listOf("a.f32","b.f32","join.f32","preview.flac").forEach { File(files, it).delete() }
         result = null
+        cached = ""
+        report = ""
         message = ""
         saved = false
     }
@@ -209,7 +234,7 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
         reset()
         tracks = tracks.reversed()
     }
-    fun pick(slot: Int, uri: Uri) {
+    fun pick(slot: Int, uri: Uri, selected: (Track) -> Unit = {}) {
         if (busy) return
         if (tracks[1-slot]?.uri == uri) {
             message = "两首歌相同，请换一首"
@@ -222,12 +247,14 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
                 val song = withContext(Dispatchers.IO) { readSong(uri) }
                 reset()
                 tracks = tracks.toMutableList().apply { set(slot, song) }
+                selected(song)
             } catch (_: Exception) {
-                message = "无法读取歌曲，请重新选择"
+                message = "无法读取歌曲，请检查文件是否存在，或重新授权本机音频和文件夹"
             } finally { busy = false }
         }
     }
     private fun readSong(uri: Uri): Track {
+        requireNotNull(resolver.openAssetFileDescriptor(uri, "r")).close()
         val filename = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0)?.substringBeforeLast('.') else null
         } ?: "本地歌曲"
@@ -267,7 +294,7 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
             stage = "正在准备音频"
             started = SystemClock.elapsedRealtime()
             val task = if (breeze) "分离" else "分析声像"
-            val names = listOf("解码歌曲", "分析立体声", "前曲$task", "后曲$task", "匹配乐句和节拍", "准备转场", "写入片段")
+            val names = listOf("解码音频", "识别声像、节拍和人声", "前曲$task", "后曲$task", "匹配乐句和节拍", "准备混音", "写入片段")
             try {
                 val json = withContext(Dispatchers.IO) {
                     tracks.forEachIndexed { i, song ->
@@ -284,7 +311,7 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
                             }
                         }
                     }
-                    Engine.mix(app, files, breeze,
+                    Engine.mix(app, files, breeze, if (bestCue) "best" else "end",
                         ready = { frames -> viewModelScope.launch { openAudio(frames) } },
                         complete = { frames -> viewModelScope.launch {
                             output?.finalA = frames
@@ -293,11 +320,28 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
                         cue = { at -> viewModelScope.launch { if (!cancelled) cue = at } },
                     ) { part, progress ->
                         checkActive()
-                        val text = if (part in 2..3) "${names[part]}  $progress%" else names[part]
+                        val text = when {
+                            part !in 2..3 -> names[part]
+                            progress == -1 -> if (part == 2) "已复用前曲伴奏" else "已复用后曲伴奏"
+                            else -> "${names[part]}  $progress%"
+                        }
                         if (stage != text) viewModelScope.launch { if (!cancelled) stage = text }
                     }
                 }
                 checkActive()
+                val stems = json.optJSONArray("cacheHits")
+                cached = if (stems == null) "" else {
+                    val reused = (0 until stems.length()).mapNotNull { index ->
+                        when (stems.optInt(index)) {
+                            2 -> "前曲"
+                            3 -> "后曲"
+                            else -> null
+                        }
+                    }
+                    if (reused.isEmpty()) "已重新分析两首歌"
+                    else "已复用${reused.joinToString("和")}伴奏，已重新分析两首歌"
+                }
+                report = formatReport(json.optString("report", json.optString("error")))
                 if (json.has("error")) message = json.getString("error")
                 else {
                     val route = Route.from(json)
@@ -310,14 +354,45 @@ class Studio(private val app: Application) : AndroidViewModel(app) {
                 if (!cancelled) {
                     android.util.Log.e(appName, "Processing failed", e)
                     message = "处理失败（$stage），请检查音频文件和剩余空间"
+                    report = formatReport("$message\n\n分析未完成，无法据此判断两首歌是否适配。请检查文件夹授权、文件完整性和可用空间。")
                 }
             } finally {
-                if (result == null) cue = -1L
                 if (output?.finalA == 0L) stopAudio()
+                if (result == null) {
+                    cue = -1L
+                    // A can still be playing after a rejection.
+                    if (output == null) File(files, "a.f32").delete()
+                    listOf("b.f32", "join.f32", "preview.flac").forEach { File(files, it).delete() }
+                }
                 listOf("a","b","a.pcm","b.pcm").forEach { File(files, it).delete() }
                 busy = false
                 started = 0
             }
+        }
+    }
+
+    private fun formatReport(detail: String): String = buildString {
+        appendLine(tracks.joinToString(" → ") { it?.title.orEmpty() })
+        append(if (breeze) "Breeze 人声分离" else "立体声分析")
+        appendLine(if (bestCue) "    最佳切点优先" else "    末尾优先")
+        if (cached.isNotEmpty()) appendLine(cached)
+        appendLine("本次耗时 %.1f 秒".format((SystemClock.elapsedRealtime() - started) / 1000.0))
+        appendLine()
+        append(detail)
+    }
+
+    fun saveReport(uri: Uri) {
+        val text = report
+        viewModelScope.launch {
+            val savedReport = withContext(Dispatchers.IO) {
+                runCatching {
+                    requireNotNull(resolver.openOutputStream(uri, "wt")).bufferedWriter().use {
+                        it.write("Motto-Mix 混音分析报告\n\n$text")
+                    }
+                }.isSuccess
+            }
+            android.widget.Toast.makeText(app, if (savedReport) "报告已保存" else "无法保存报告",
+                android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 

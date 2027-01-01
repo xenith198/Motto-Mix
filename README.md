@@ -2,9 +2,11 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Motto-Mix is an automatic mixing model for music players. Give it two tracks in playback order and it finds compatible phrases, aligns the beats, and renders a short stereo mix. It also tells your player exactly when to start the mix, switch the track information, and resume the second track.
+[0.1.0 release notes and downloads](https://github.com/xenith198/Motto-Mix/releases/tag/0.1.0)
 
-The model uses digital signal processing and musical rules. The default setup requires no neural network weights. Your player handles decoding, queue management, and audio output.
+Motto-Mix is an automatic mixing model for music players. Give it two tracks in playback order and it finds compatible phrases, aligns steady beats where available, and renders a short stereo mix. It also tells your player exactly when to start the mix, switch the track information, and resume the second track.
+
+The model combines digital signal processing, musical rules and small statistical models with built-in coefficients. The default setup requires no neural network weights. Your player handles decoding, queue management, and audio output.
 
 [Python API](motto_mix.py) | [Command line](automix.py) | [Android demo](android/README.md)
 
@@ -12,14 +14,27 @@ The model uses digital signal processing and musical rules. The default setup re
 
 Motto-Mix searches the **second half of track A** and the **first half of track B**. It calculates each midpoint independently. For a four-minute track followed by a three-minute track, the search covers 2:00 to 4:00 in A and 0:00 to 1:30 in B.
 
-The model typically overlaps 8, 16, or 32 beats. At a steady 120 BPM on both tracks, a 16-beat mix lasts eight seconds. When the arrangement calls for it, the model can let an instrumental outro resolve for another bar before bringing in B on the downbeat.
+The same set of suitable cues is available to both priorities. A later verse in A or an earlier verse in B does not rule out a clean local phrase boundary.
 
-1. **Find beats and phrases.** The model estimates tempo and bar positions from note onsets, bass accents, and changes in energy. Harmony and vocal activity help identify phrase boundaries.
-2. **Protect vocal lines.** The model compares the shared and differing parts of the stereo channels to estimate the center foreground and stereo width across frequency bands. It avoids overlapping strong vocal lines and tries to preserve complete phrases. Centered instruments can also register as foreground.
-3. **Choose how to mix.** The model compares rhythmic accents, timbre, harmony, and loudness. It can lower the midrange of B’s backing to leave room for A’s vocal, or gradually move the bass from A to B and use a filter sweep to emphasize the next downbeat.
-4. **Render the selected mix.** Rubber Band R3 follows a beat-by-beat timing map while preserving pitch. The model renders a single plan and does no post-render scoring.
+| Priority | CLI | Python | How the model ranks cues |
+| --- | --- | --- | --- |
+| Prefer the ending (default) | `--priority end` | `priority="end"` | Favor later exits from A while allowing an earlier phrase to win. |
+| Best fit | `--priority best` | `priority="best"` | Rank by musical fit with no bonus for proximity to the end. This can skip part of A or the opening of B. |
 
-Motto-Mix works best with stereo tracks that have a steady four-beat meter. Unreliable beats, incompatible styles, or a lack of suitable phrases produce a `ChangeTrack` result. Your player can keep playing A and suggest another track. The model never falls back to a standard crossfade.
+The model tries 8, 16 and 32 beats, plus 12, 20, 24 or 28 beats at a phrase opening or the start of B. Both tracks share a tempo curve that moves more slowly during vocal lines and strong shared accents. The first beat keeps A’s tempo and the last beat reaches B’s tempo. At a steady 120 BPM on both tracks, a 16-beat mix lasts eight seconds. When the arrangement calls for it, the model can let an instrumental outro resolve for another bar before bringing in B on the downbeat.
+
+1. **Find beats and phrases.** The model estimates tempo and bar positions from note onsets, bass accents, and changes in energy. Harmony and vocal activity help identify phrase boundaries. If a pair exceeds the 12% tempo limit, the model also considers counting the faster track at half its detected BPM when that would bring the pair within range. It checks pulse stability in the recording and measures beat and bar positions again. This changes the beat count without halving playback speed. Near the 12% limit, the model checks each recording independently at 0.01 BPM intervals.
+2. **Protect vocal lines.** The model compares the shared and differing parts of the stereo channels to estimate the center foreground and stereo width across frequency bands. It avoids overlapping strong vocal lines and tries to preserve complete phrases. On longer vocal mixes, the model can gradually soften the high frequencies in A while preserving the low end and the body of the voice. With reliable pitch evidence, it checks eight times per beat for sustained notes, rests and changes in melodic direction. Centered instruments can also register as foreground.
+3. **Check the harmony.** The model checks both stereo channels and the backing track. It compares local keys on the circle of fifths, tests clear chord or isolated note clashes every two beats, and checks the pitch distribution of each bar and the start of B’s next phrase. An unknown chord contributes no chord evidence. A strong pitch match can still support a mix when the tonic is uncertain. If the melodies cannot safely overlap for long, a short `rhythm_bridge` can introduce high-frequency attacks from B during a gap in the vocals. Otherwise the model asks for another track.
+4. **Choose how to mix.** The model compares rhythmic accents, timbre, harmony, and loudness. It checks the beat activity and sustained bass in A against the first bars after B takes over, so a quiet intro does not hide an energetic chorus. During vocal mixes, it measures the opposing voice every quarter beat and attenuates matching bands in the backing by up to 3 dB. This runs separately for the mid and side components across three frequency bands. A bass handoff and filter sweep can emphasize the next downbeat.
+5. **Carry drums across an instrumental passage.** When the standard search finds no match, `drum_carry` checks for a steady beat after the final vocal and a sparse instrumental intro on B. The two tracks must have compatible accents and intensity. During the first four beats, the melodies need a shared prominent pitch and no detected harmonic conflict. A stereo time-frequency mask isolates percussion from A for the last four beats until B's drums enter.
+6. **Bring in drums before vocals.** With separated backing and a tempo difference of at most 0.2%, `percussion_intro` can revisit a rejected 16-beat overlap. It introduces percussion from B while A finishes singing. B's full mix returns during a measured half-beat dip before a new vocal phrase. A sustained vocal or an uncertain phrase opening blocks this option.
+7. **Rank compatible cues.** The model compares the arrangement and intensity of the last two active bars in A with the first two bars after B takes over. Intensity reflects rhythmic drive, brightness, sustained bass and relative level. A pairwise model trained on natural and displaced continuations adjusts the ranking before any ending preference. The adjustment cannot make a rejected cue eligible. See `Choice.continuity_bonus` for its contribution.
+8. **Render the selected mix.** For near-unison percussion intros, cubic interpolation aligns both channels and stems on the same beat grid. For larger tempo changes, Rubber Band R3 follows a beat-by-beat timing map while preserving pitch. The model renders a single plan and does no post-render scoring.
+
+Motto-Mix works best with stereo tracks that have a steady four-beat meter. If A has a reliable beat but B’s first half does not, the model compares overlapping 32-second windows in B. It requires at least 48 seconds of consistent tempo and beat alignment, then rechecks the entire passage. Only the longest verified passage is used for cue selection, with all cue times in the original track. If neither half yields reliable beats, the model also checks for a decaying instrumental note and a quiet, harmonically compatible pickup. This `resonance` strategy preserves the original tempo and passes the low frequencies to B. It reports `phrase_seconds`, zero beats and no BPM or beat timeline.
+
+Incompatible styles or a lack of suitable phrases produce a `ChangeTrack` result. Your player can keep playing A and suggest another track. The model never falls back to a standard crossfade.
 
 ## Preview a mix
 
@@ -61,13 +76,13 @@ cache = Path("join.f32")
 def show_cue(frame):
     print(f"Mix cue at {frame / RATE:.2f} s")
 
-route = prepare(a, b, cache, on_cue=show_cue)
+route = prepare(a, b, cache, priority="best", on_cue=show_cue)
 if isinstance(route, ChangeTrack):
     print(route.reason, route.message)
 else:
     join = np.memmap(cache, mode="r", dtype="<f4", shape=(route.join_frames, 2))
     segments = (a[:route.start], join, b[route.resume:])
-    print(route.choice.strategy, route.choice.beats, "beats")
+    print(route.choice.strategy, route.choice.a_start, route.choice.b_start)
     print(f"Track B takes over at {route.handoff / RATE:.2f} s")
 ```
 
@@ -111,4 +126,4 @@ Original Motto-Mix source code is licensed under the [Apache License 2.0](LICENS
 
 The Android demo includes [Rubber Band](https://github.com/breakfastquay/rubberband/tree/2be46b0dffb13273a67396c77bc9278736bb03d2#licence). Under its upstream terms, distributing an APK containing this library requires compliance with the GPL, including providing corresponding source code, or an applicable commercial license.
 
-The [public demo APK](https://github.com/xenith198/Motto-Mix/releases/tag/0.1.0-Preview) is distributed as a combined work under [GNU GPL v3](android/GPL-3.0.txt). The release includes the source for the demo and the version of Rubber Band used to build it.
+The [public demo APK](https://github.com/xenith198/Motto-Mix/releases/tag/0.1.0) is distributed as a combined work under [GNU GPL v3](android/GPL-3.0.txt). The release includes the source for the demo and the version of Rubber Band used to build it.

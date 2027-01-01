@@ -22,7 +22,7 @@ SIZE = 4096
 HOP = SIZE // 2
 
 
-def frame_moments(x):
+def frame_moments(x, *, observe=None):
     """Average L power, R power and real cross power for each FFT frame."""
     if x.ndim != 2 or x.shape[1] != 2 or len(x) < SIZE or not np.isfinite(x).all():
         raise ValueError("Need finite stereo PCM")
@@ -33,6 +33,8 @@ def frame_moments(x):
     blocks = []
     for start in range(0, len(frames), 128):
         spec = np.fft.rfft(frames[start : start + 128] * win, axis=-1)
+        if observe is not None:
+            observe(spec, 2 / (SIZE * (win @ win)))
         l, r = spec[:, 0], spec[:, 1]
         products = np.stack([abs(l) ** 2, abs(r) ** 2, (l * r.conj()).real], axis=-1)
         blocks.append(np.stack([products[:, s].sum(1, dtype=float) for s in slices], axis=1))

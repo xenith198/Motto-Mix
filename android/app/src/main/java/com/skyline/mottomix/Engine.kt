@@ -78,8 +78,15 @@ class Engine(private val context: Context, private val update: (Int, Int) -> Uni
 
     }
     fun progress(part: Int, percent: Int) = update(part, percent)
-    fun decodeAudio(path: String, tail: Boolean, seconds: Int): Int =
+    fun decodeAudio(path: String, tail: Boolean, seconds: Int): Int = try {
         decodePcm(path, tail, seconds) { update(0, 0) }
+    } catch (_: java.io.IOException) {
+        0
+    } catch (_: IllegalArgumentException) {
+        0
+    } catch (_: MediaCodec.CodecException) {
+        0
+    }
 
     companion object {
         @Synchronized fun start(context: Context) {
@@ -87,7 +94,7 @@ class Engine(private val context: Context, private val update: (Int, Int) -> Uni
         }
 
         fun mix(
-            context: Context, work: File, breeze: Boolean, ready: (Long) -> Unit,
+            context: Context, work: File, breeze: Boolean, priority: String, ready: (Long) -> Unit,
             complete: (Long) -> Unit, cue: (Long) -> Unit, update: (Int, Int) -> Unit
         ): JSONObject {
             start(context)
@@ -96,7 +103,7 @@ class Engine(private val context: Context, private val update: (Int, Int) -> Uni
                 it.onReady = ready
                 it.onComplete = complete
                 it.onCue = cue
-                JSONObject(module.callAttr("mix", work.absolutePath, it, breeze).toString())
+                JSONObject(module.callAttr("mix", work.absolutePath, it, breeze, priority).toString())
             }
         }
     }
@@ -111,7 +118,7 @@ private fun decodePcm(path: String, tail: Boolean, seconds: Int, tick: () -> Uni
             extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
         } ?: return 0
         val format = extractor.getTrackFormat(index)
-        if (format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) != 2) return 0
+        if (format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) != 2) return -2
         var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         extractor.selectTrack(index)
         if (tail) {

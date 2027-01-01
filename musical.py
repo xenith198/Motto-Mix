@@ -55,6 +55,43 @@ def chords(pitches):
     return result
 
 
+def fifths(a, b):
+    """Fold relative minors into their major family before measuring distance."""
+    if a is None or b is None:
+        return None
+    distance = 7 * ((a + 3 * (a // 12)) - (b + 3 * (b // 12))) % 12
+    return min(distance, 12 - distance)
+
+
+def pitch_agreement(a, b):
+    """Correlate distributions after removing the unpitched background."""
+    def profile(x):
+        pooled = x.mean(axis=-2)
+        centered = pooled - pooled.mean(axis=-1, keepdims=True)
+        # Tiny peaks on top of flat percussion are not evidence of a shared key.
+        contrast = np.linalg.norm(centered, axis=-1, keepdims=True)
+        return np.where(contrast > 0.18 * np.linalg.norm(pooled, axis=-1, keepdims=True),
+                        unit(centered), 0.0)
+
+    return np.sum(profile(a) * profile(b), axis=-1)
+
+
+def chord_evidence(a, b):
+    """Return a signed decision per half bar, zero for unidentified triads."""
+    result = np.zeros(len(a) // 2, dtype=int)
+    for k, (ca, cb) in enumerate(zip(chords(a), chords(b), strict=True)):
+        if ca is None or cb is None:
+            continue
+        common = np.count_nonzero(_TRIADS[ca] & _TRIADS[cb])
+        if common >= 2:
+            result[k] = 2
+        elif common == 0 or ((ca - cb) % 12 in (1, 6, 11)):
+            result[k] = -1
+        else:
+            result[k] = 1
+    return result
+
+
 @dataclass(frozen=True)
 class Tonality:
     key_a: str | None
@@ -62,34 +99,79 @@ class Tonality:
     compared_beats: int
     conflicting_beats: int
     adjustment: float
+    fifths_distance: int | None = None
+    agreement: float = 0.0
+    arrival_agreement: float = 0.0
+    supported_beats: int = 0
+    weakest_bar: float = 0.0
+    exposed_clash_beats: int = 0
+
+    def can_layer(self, beats):
+        """Require positive evidence throughout the exposed melodic overlap."""
+        if self.conflicting_beats or self.exposed_clash_beats or self.arrival_agreement < 0.20:
+            return False
+        if self.fifths_distance is None:
+            # A shared sustained note or closely matching passage can be clear
+            # even when the tonic is ambiguous. Silence cannot qualify.
+            if self.agreement < 0.80:
+                return False
+        elif self.fifths_distance > 1:
+            return False
+        return (self.agreement >= (0.55 if beats > 16 else 0.45)
+                and self.supported_beats >= 0.75 * beats and self.weakest_bar >= 0.12)
+
+    def can_resolve(self, a, b):
+        """Check only the sounding bars before a one-bar instrumental release."""
+        if self.can_layer(len(a)):
+            return True
+        # An ambiguous tonic across a changing phrase needs independent
+        # confirmation from the last sung bar and support in every half bar.
+        return (
+            self.fifths_distance is None and fifths(key(a[-4:]), key(b[-4:])) in (0, 1)
+            and self.compared_beats > 0 and not self.conflicting_beats
+            and not self.exposed_clash_beats and self.supported_beats == len(a)
+            and self.weakest_bar >= 0.35 and self.agreement >= 0.55
+            and self.arrival_agreement >= 0.35
+        )
 
 
-def tonality(a, b):
-    """Compare aligned backing chords, with only a small prior from local keys."""
-    ka, kb = key(a), key(b)
-    prior = 0.0
-    if ka is not None and kb is not None:
-        # Map minor keys to their relative major, then to circle-of-fifths positions.
-        distance = (7 * ((ka + 3 * (ka // 12)) - (kb + 3 * (kb // 12)))) % 12
-        distance = min(distance, 12 - distance)
-        prior = 1.0 if distance <= 1 else (-1.0 if distance >= 4 else 0.0)
-    matched = conflicts = compared = 0
-    for ca, cb in zip(chords(a), chords(b), strict=True):
-        if ca is None or cb is None:
-            continue
-        compared += 2
-        common = np.count_nonzero(_TRIADS[ca] & _TRIADS[cb])
-        if common >= 2:
-            matched += 2
-        elif common == 0 or ((ca - cb) % 12 in (1, 6, 11)):
-            conflicts += 2
-    delta = prior + (3 * matched - 10 * conflicts) / len(a)
+def tonality(a, b, *, mix_a=None, mix_b=None, arrival=None):
+    """Check both backing chords and the pitches audible with the voices present."""
+    x = a if mix_a is None else mix_a
+    y = b if mix_b is None else mix_b
+    ka, kb = key(x), key(y)
+    distance = fifths(ka, kb)
+    evidence = chord_evidence(a, b)
+    if mix_a is not None or mix_b is not None:
+        whole = chord_evidence(x, y)
+        # Count a pair only once. A clear conflict in either view wins.
+        evidence = np.where((whole < 0) | (evidence < 0), -1, np.maximum(whole, evidence))
+    compared = int(2 * np.count_nonzero(evidence))
+    conflicts = int(2 * np.count_nonzero(evidence < 0))
+    matched = int(2 * np.count_nonzero(evidence == 2))
+    left, right = x.reshape(-1, 2, 12), y.reshape(-1, 2, 12)
+    # A sparse sustained note can clash even when neither triad is identifiable.
+    pa, pb = unit(left.mean(1)), unit(right.mean(1))
+    exposed = np.minimum(pa.max(1), pb.max(1)) >= 0.80
+    interval = (pa.argmax(1) - pb.argmax(1)) % 12
+    clash = exposed & np.isin(interval, (1, 6, 11))
+    pairs = pitch_agreement(left, right)
+    supported = int(2 * np.count_nonzero((pairs >= 0.20) & (evidence >= 0) & ~clash))
+    if len(x) % 4:
+        bars = pairs
+    else:
+        bars = pitch_agreement(x.reshape(-1, 4, 12), y.reshape(-1, 4, 12))
+    agreement = float(pitch_agreement(x, y))
+    after = agreement if arrival is None else float(pitch_agreement(x[-8:], arrival))
+    # Normalize chord penalties by actual coverage, never by unknown beats.
+    adjustment = (3 * matched - 10 * conflicts) / max(1, compared)
+    if distance is not None:
+        adjustment += 3 if distance == 0 else 1 if distance == 1 else -4
     return Tonality(
         label(ka) if ka is not None else None,
         label(kb) if kb is not None else None,
-        compared,
-        conflicts,
-        delta,
+        compared, conflicts, adjustment, distance, agreement, after, supported, float(bars.min()),
+        int(2 * np.count_nonzero(clash)),
     )
 
 
@@ -170,3 +252,41 @@ def strategy(a, b, i, j, lift):
     ):
         return "sweep"
     return "balanced"
+
+
+def stereo_pitches(audio, boundaries, rate):
+    """Pool pitched peaks across both channels, including non-centered singing."""
+    from scipy.fft import rfft
+    from scipy.signal import resample_poly
+
+    # 0.36 s windows resolve bass notes while keeping two or more looks per beat.
+    decimation = 10
+    samples = resample_poly(audio, 1, decimation, axis=0)
+    width, hop, size = 1600, 400, 4096
+    windows = np.lib.stride_tricks.sliding_window_view(samples, width, axis=0)[::hop]
+    window = np.hanning(width).astype("f")
+    centers = (np.arange(len(windows)) * hop + width // 2) * decimation
+    beats = np.searchsorted(boundaries, centers, side="right") - 1
+    result = np.zeros((len(boundaries) - 1, 12))
+    hz = rate / (decimation * size)
+    for start in range(0, len(windows), 64):
+        frames = windows[start:start + 64]
+        spec = rfft(frames * window, size, axis=-1)
+        # Do not sum the channels before measuring power. Wide voices can cancel.
+        mag = np.sqrt(np.sum(abs(spec[:, :, :int(1600 / hz)]) ** 2, axis=1))
+        middle = mag[:, 1:-1]
+        peaks = (middle > mag[:, :-2]) & (middle >= mag[:, 2:])
+        peaks &= middle > np.maximum(0.02, mag.max(1, keepdims=True) * 0.05)
+        row, col = np.nonzero(peaks)
+        col += 1
+        beat = beats[start + row]
+        keep = (beat >= 0) & (beat < len(result)) & (col * hz >= 60)
+        row, col, beat = row[keep], col[keep], beat[keep]
+        amp = mag[row, col]
+        left, right = mag[row, col - 1], mag[row, col + 1]
+        offset = 0.5 * (right - left) / np.maximum(2 * amp - left - right, 1e-8)
+        pitch = 69 + 12 * np.log2((col + offset) * hz / 440)
+        nearest = np.rint(pitch)
+        weight = amp ** 0.7 * np.cos((pitch - nearest) * np.pi * 0.9) ** 2
+        np.add.at(result, (beat, nearest.astype(int) % 12), weight)
+    return unit(result)
