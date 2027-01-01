@@ -822,6 +822,51 @@ def drum_carries(a, b, entries, music_end, first, gap, rhythm, diagnostics):
                          0., lift, "drum_carry", tonal, tempo_flexibility=(1.,) * 8)
 
 
+def quiet_intro(a, b, end, drop, rhythm, gap):
+    """Exchange a quiet instrumental intro for A's drums before B's pickup.
+
+    Check the two exposed phrases across the percussion break. A's last
+    eight beats lose their tonal body, so they cannot supply key evidence.
+    """
+    if (drop not in (16, 32) or end < drop or drop + 8 > len(b.beats)
+            or a.projected or b.projected or b.local_window is not None
+            or min(a.pulse.confidence, b.pulse.confidence) < .4
+            or rhythm < .92 or gap > 5
+            or max(a.pulse.bpm, b.pulse.bpm) > 1.03 * min(a.pulse.bpm, b.pulse.bpm)
+            or any(e.mix_pitches is None or e.bass_sustain is None or e.melody is None
+                   for e in (a, b)) or a.transients is None):
+        return None
+    # A quiet repeated figure followed by a one-beat pickup. Keep that
+    # pickup intact, including any unpitched consonant before the first note.
+    intro = slice(0, drop-1)
+    arrival = slice(drop, drop+8)
+    level = np.median(b.loud[intro])
+    if (level < -38 or np.max(b.loud[intro]) > level + 6
+            or np.median(b.loud[arrival]) - level < 12
+            or np.max(b.vocal[intro]) > -32 or np.max(b.bass_sustain[intro]) > -32
+            or np.max(b.attacks[intro]) > .7 or b.attacks[drop] < 1
+            or b.vocal[drop-1] < -26 or b.loud[drop-1] < level + 8
+            or np.count_nonzero(b.vocal[arrival] > -26) < 3
+            or pitch_agreement(b.mix_pitches[:7], b.mix_pitches[drop-8:drop-1]) < .8):
+        return None
+    cut = end-8
+    phrase, kit = slice(cut-8, cut), slice(cut, end)
+    # Do not remove the end of a lead or mistake a soft instrumental
+    # release for a usable drum bed.
+    if (np.max(a.vocal[cut-2:cut]) > -32 or np.max(a.vocal[cut-4:cut]) > -26
+            or held_note(singing(a), cut) or held_note(singing(a), end)
+            or np.max(a.vocal[kit]) > -22 or np.max(a.vocal[end-2:end]) > -28
+            or np.count_nonzero(a.vocal[kit] > -26) > 1
+            or np.median(a.vocal[kit] - a.loud[kit]) > -14
+            or np.min(a.attacks[kit].reshape(2, 4).max(axis=1)) < 1.1
+            or np.median(a.transients[kit].max(axis=1)) < .015
+            or abs(np.median(a.loud[phrase]) - np.median(b.loud[arrival])) > 5):
+        return None
+    evidence = tonality(a.pitches[phrase], b.pitches[arrival],
+                        mix_a=a.mix_pitches[phrase], mix_b=b.mix_pitches[arrival])
+    return evidence if evidence.can_layer(8) else None
+
+
 def percussion_intros(a, b, blocked, first, gap, rhythm, diagnostics):
     """Recheck blocked full-mix starts with B's lead muted until a new phrase."""
     if (not blocked or b.voice_levels is None or b.melody is None or a.melody is None
@@ -912,6 +957,7 @@ def search(a: Edge | None, b: Edge | None, first=0, *, priority: Priority = "end
     voice_a, voice_b = singing(a), singing(b)
     pickups = {}
     blocked = []
+    quiet_options = []
     before, after = {}, {}
     ranked = []
     bass_options = []
@@ -1052,6 +1098,20 @@ def search(a: Edge | None, b: Edge | None, first=0, *, priority: Priority = "end
                 if not layered and (release or not rhythm_bridge(
                     a, b, i, j, tonal, a_exit, b_entry, sustained
                 )):
+                    # Only revisit clear, full intro starts. Never waive the
+                    # ordinary vocal, style or score gates to recover a mix.
+                    if (not (release or early or sustained or shift) and j.start == 0
+                            and not tonal.conflicting_beats and not tonal.exposed_clash_beats
+                            and a_exit >= 8 and b_entry >= 10 and cost <= 3 and score - cost >= 56):
+                        evidence = quiet_intro(a, b, end, drop, rhythm, gap)
+                        if evidence is not None:
+                            quiet_options.append(Choice(
+                                first, float(a.offset + a.beats[i.start]), float(b.beats[0]), n,
+                                a.pulse.bpm, b.pulse.bpm, float(score - cost), gap,
+                                evidence.agreement, 0., min(10., lift), "quiet_intro", evidence,
+                                sections_a=regions_a, sections_b=regions_b,
+                                tempo_flexibility=tempo_flexibility(a, b, i, j, va, vb),
+                            ))
                     if tonal.conflicting_beats or tonal.exposed_clash_beats:
                         counts["clash"] += 1
                     elif tonal.fifths_distance is not None and tonal.fifths_distance > 1:
@@ -1170,6 +1230,11 @@ def search(a: Edge | None, b: Edge | None, first=0, *, priority: Priority = "end
         ranked.extend(drum_carries(a, b, entries, music_end, first, gap, rhythm, diagnostics))
     if not ranked and not bass_options:
         ranked.extend(percussion_intros(a, b, blocked, first, gap, rhythm, diagnostics))
+    if not ranked and not bass_options and quiet_options:
+        ranked.extend(quiet_options)
+        if diagnostics is not None:
+            diagnostics["quiet_intro"] = len(quiet_options)
+            diagnostics["tested"] += len(quiet_options)
     if diagnostics is not None:
         diagnostics["eligible"] = len(ranked) + len(bass_options)
         diagnostics["starts"] = Counter(pickups.values())

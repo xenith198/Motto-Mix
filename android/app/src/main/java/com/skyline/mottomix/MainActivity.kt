@@ -307,6 +307,7 @@ private fun Transport(studio: Studio) {
         "outro_bridge" -> "尾奏混音"
         "resonance" -> "器乐余音"
         "rhythm_bridge" -> "节奏混音"
+        "quiet_intro" -> "轻前奏混音"
         "percussion_intro" -> "鼓点先入"
         "drum_carry" -> "鼓点延续"
         else -> "分频混音"

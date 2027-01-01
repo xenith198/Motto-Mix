@@ -44,6 +44,6 @@ After analysis, open the report to see the source ranges, available beat estimat
 
 ## Release build
 
-The current version is `0.1.0` and the application ID is `com.skyline.mottomix`. After you select the tracks, the demo displays both album covers at the top and highlights the current track during playback.
+The current version is `0.1.1` and the application ID is `com.skyline.mottomix`. After you select the tracks, the demo displays both album covers at the top and highlights the current track during playback.
 
 Run `bash prepare.sh` followed by `./gradlew :app:assembleRelease`. Sign the unsigned APK in `app/build/outputs/apk/release/` with your release key. Review the [license terms](../README.md#license) before distributing the APK.

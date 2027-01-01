@@ -44,6 +44,6 @@ Demo 使用 Mochi 的 iOS 主题，跟随系统切换深浅色。添加文件夹
 
 ## Release 构建
 
-当前版本为 `0.1.0`，应用 ID 为 `com.skyline.mottomix`。选歌后，顶部并排显示前曲和后曲的专辑封面，播放时标出当前曲目。
+当前版本为 `0.1.1`，应用 ID 为 `com.skyline.mottomix`。选歌后，顶部并排显示前曲和后曲的专辑封面，播放时标出当前曲目。
 
 运行 `bash prepare.sh` 后执行 `./gradlew :app:assembleRelease`。在 `app/build/outputs/apk/release/` 下取得未签名 APK，用自己的发布密钥签名。默认构建只包含立体声分析所需的模型源码。分发前请阅读[许可说明](../README.zh-CN.md#许可证)。

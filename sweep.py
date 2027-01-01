@@ -272,3 +272,27 @@ def percussion_bed(backing, beat):
     stage += air * curve(beat, [(0, 0), (4, .1), (12, .27), (15, .38)])
     space = curve(beat, [(13, 0), (13.6, .36), (15.25, .66), (15.9, 1)])
     return stage + space * (backing - stage)
+
+
+def quiet_intro_mix(x, backing, t, incoming, lift_db, *, beats):
+    """Give the last two bars to B's quiet figure over A's percussion."""
+    from dynamics import curve
+
+    # Time relative to B's first full downbeat. Keep the one-beat pickup
+    # at original gain and clear A's bass before B's pickup attack.
+    beat = (t - 1) * beats
+    if incoming:
+        # Bring in only attacks early. Do not amplify the pitched intro
+        # until the outgoing melody has left the mix.
+        kit = percussion(backing)
+        reveal = curve(beat, [(-8, 0), (-7.5, 1)])
+        lift = 10 ** (min(lift_db, 10) / 20)
+        hits = curve(beat, [(-beats, 0), (-10, 1), (-8, lift)])
+        body = curve(beat, [(-8, lift), (-3, lift), (-1.4, 1)])
+        return kit * hits * (1-reveal) + x * body * reveal
+
+    kit = percussion(backing)
+    pitch = x - kit
+    body = curve(beat, [(-beats, 1), (-11, .96), (-9, .69), (-8, 0)])
+    pulse = curve(beat, [(-beats, 1), (-10, 1), (-8, 1.4), (-4, 1.35), (-2, 1), (-1, 0)])
+    return pitch * body + kit * pulse

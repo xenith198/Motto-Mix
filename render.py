@@ -138,7 +138,7 @@ def release_tail(xa, xb, end, beat, depth):
 
 
 def resolve_strategy(choice, sweep):
-    if choice.strategy in ("resonance", "rhythm_bridge", "drum_carry", "percussion_intro"):
+    if choice.strategy in ("resonance", "rhythm_bridge", "drum_carry", "percussion_intro", "quiet_intro"):
         return choice.strategy
     if sweep is not None:
         return "sweep" if sweep else "balanced"
@@ -297,6 +297,11 @@ def transition(a, b, backing_a, backing_b, choice: Choice, *, sweep=None, narrow
                 high = spectrum["high"]["level_db"][1]
                 presence = spectrum["presence"]["level_db"][1]
                 opts_b["dark_intro"] = high < presence - 18
+    elif mode == "quiet_intro":
+        from sweep import quiet_intro_mix
+
+        process = quiet_intro_mix
+        opts_a["beats"] = opts_b["beats"] = choice.beats
     elif mode == "drum_carry":
         from sweep import drum_carry_mix
 

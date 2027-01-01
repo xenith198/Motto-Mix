@@ -20,7 +20,7 @@ REASONS = {
     "groove": "接管后的节奏强度与前曲差异过大",
     "outro": "尾奏的低频、人声或声像不适合让出重拍",
 }
-MODES = {"percussion_intro": "鼓点先入",
+MODES = {"quiet_intro": "轻前奏混音", "percussion_intro": "鼓点先入",
          "drum_carry": "鼓点延续", "vocal": "人声保护", "vocal_sweep": "人声扫频", "balanced": "均衡混音",
          "sweep": "分频扫频", "rhythm_bridge": "节奏混音", "outro_bridge": "尾奏混音",
          "resonance": "器乐余音"}
@@ -125,6 +125,9 @@ def explain(d, outcome, seconds_a, seconds_b, *, breeze=False):
                 evidence.append(f"{d['no_length']} 对没有符合乐句边界和可用拍数的重叠长度。")
             if d.get("instrumental"):
                 evidence.append(f"另在前曲器乐段检查了 {d['instrumental']} 个鼓点延续方案，已计入下方总数。")
+            if d.get("quiet_intro"):
+                evidence.append(f"另有 {d['quiet_intro']} 个轻前奏混音方案通过，已计入下方总数。"
+                                "常规方案按旋律同时播放检查，轻前奏混音单独比较鼓点交接前后的乐句。")
             if d.get("percussion"):
                 evidence.append(f"另检查了 {d['percussion']} 个鼓点先入方案，已计入下方总数。"
                                 "下方起唱检查统计的是常规方案，鼓点先入会单独检查人声恢复的位置。")
@@ -141,6 +144,10 @@ def explain(d, outcome, seconds_a, seconds_b, *, breeze=False):
                   f"播放时间到 {clock(c.switch)} 时由后曲接管"]
         if c.beats:
             detail.append(f"计划重叠 {c.beats} 拍")
+        if c.strategy == "quiet_intro":
+            pickup = c.b_start + (c.beats - 1) * 60 / c.bpm_b
+            detail.append(f"最后 8 拍用前曲鼓点衬托后曲前奏，在后曲 {clock(pickup)} 前恢复原声，"
+                          "保留提前一拍的起唱。下方调性比较取自交接前后的两个乐句。")
         if c.strategy == "percussion_intro":
             downbeat = c.b_start + c.beats * 60 / c.bpm_b
             detail.append(f"先从后曲伴奏中提取打击声，保留前曲尾句。"
